@@ -38,6 +38,7 @@ mod change_ingester;
 mod driver;
 mod main_thread_block;
 mod peer_watcher;
+pub mod persistence;
 pub mod project_base;
 pub mod repo;
 

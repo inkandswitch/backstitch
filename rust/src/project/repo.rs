@@ -8,6 +8,10 @@ use std::{
 };
 
 use automerge::{Automerge, AutomergeError, ChangeHash, transaction::CommitOptions};
+use clockument::{
+    coordinator::{Clockument, ClockumentCoordinator},
+    heads::Heads,
+};
 use future_form::Sendable;
 use futures::Stream;
 use nonempty::NonEmpty;
@@ -46,7 +50,6 @@ use crate::{
     project::repo::{
         automerge_subduction_ingest::ingest_automerge,
         doc_db::{DocumentDb, DocumentDbError},
-        heads::Heads,
     },
 };
 
@@ -75,7 +78,6 @@ type Subd = Subduction<
 
 mod automerge_subduction_ingest;
 mod doc_db;
-pub mod heads;
 
 static EMPTY_AUTOMERGE: OnceLock<Automerge> = OnceLock::new();
 
@@ -92,8 +94,15 @@ fn empty_automerge() -> &'static Automerge {
 
 #[derive(Debug, Clone)]
 pub struct Repo {
+    // allow explicit lifetime managment
     subduction: Weak<Subd>,
+    // tie the lifetime of subduction directly to here
+    // normally, access this with the weakptr
+    // this is entirely so we can have a locked Option over subd while still referring to it on weak without locking
     subduction_strong: Arc<Mutex<Option<Arc<Subd>>>>,
+
+    coordinator: Arc<ClockumentCoordinator>,
+
     doc_db: DocumentDb,
     // todo (subd): implement
     token: CancellationToken,
@@ -259,6 +268,10 @@ impl Repo {
         let token = CancellationToken::new();
 
         let sub_strong = Arc::new(Mutex::new(Some(subduction.clone())));
+
+        let clockument = Clockument::new();
+        let coordinator = ClockumentCoordinator::new();
+
         let this = Self {
             subduction_strong: sub_strong,
             subduction: Arc::<Subd>::downgrade(&subduction),
@@ -309,48 +322,48 @@ impl Repo {
         Ok(())
     }
 
-    pub async fn find(&self, id: SedimentreeId, timeout: Duration) -> Result<(), RepoError> {
-        self.ensure_running()?;
-        if self.doc_db.has(id).await {
-            return Ok(());
-        }
+    // pub async fn find(&self, id: SedimentreeId, timeout: Duration) -> Result<(), RepoError> {
+    //     self.ensure_running()?;
+    //     if self.doc_db.has(id).await {
+    //         return Ok(());
+    //     }
 
-        tracing::debug!("Does not have {id}, searching with timeout {timeout:?}");
+    //     tracing::debug!("Does not have {id}, searching with timeout {timeout:?}");
 
-        self.subd()?
-            .sync_with_all_peers(
-                id,
-                true,
-                CallTimeout::TimeoutMillis(timeout.as_millis() as u64),
-            )
-            .await
-            .map_err(|_| RepoError::Io)?;
+    //     self.subd()?
+    //         .sync_with_all_peers(
+    //             id,
+    //             true,
+    //             CallTimeout::TimeoutMillis(timeout.as_millis() as u64),
+    //         )
+    //         .await
+    //         .map_err(|_| RepoError::Io)?;
 
-        let blobs: Result<Option<NonEmpty<Blob>>, _> = self
-            .subd()?
-            .fetch_blobs(
-                id.clone(),
-                CallTimeout::TimeoutMillis(timeout.as_millis() as u64),
-            )
-            .await;
+    //     let blobs: Result<Option<NonEmpty<Blob>>, _> = self
+    //         .subd()?
+    //         .fetch_blobs(
+    //             id.clone(),
+    //             CallTimeout::TimeoutMillis(timeout.as_millis() as u64),
+    //         )
+    //         .await;
 
-        tracing::debug!("Blob result: {blobs:?}");
+    //     tracing::debug!("Blob result: {blobs:?}");
 
-        let blobs = match blobs {
-            Ok(v) => v,
-            Err(e) => return Err(RepoError::Io),
-        };
+    //     let blobs = match blobs {
+    //         Ok(v) => v,
+    //         Err(e) => return Err(RepoError::Io),
+    //     };
 
-        let blobs = blobs.ok_or(RepoError::NoSuchDocument(id.clone()))?;
+    //     let blobs = blobs.ok_or(RepoError::NoSuchDocument(id.clone()))?;
 
-        self.doc_db.insert_blobs(id, blobs.into()).await?;
+    //     self.doc_db.insert_blobs(id, blobs.into()).await?;
 
-        // todo: should I do this?
-        self.notify_document_changed(id, self.doc_db.get_heads(id).await?)
-            .await;
+    //     // todo: should I do this?
+    //     self.notify_document_changed(id, self.doc_db.get_heads(id).await?)
+    //         .await;
 
-        Ok(())
-    }
+    //     Ok(())
+    // }
 
     // TODO (subd): implement
     pub async fn changes(
@@ -364,54 +377,54 @@ impl Repo {
         Ok(stream)
     }
 
-    pub async fn create(&self, initial: &Automerge) -> Result<SedimentreeId, RepoError> {
-        let initial = if initial.is_empty() {
-            empty_automerge()
-        } else {
-            initial
-        };
-        tracing::debug!("CREATED");
+    // pub async fn create(&self, initial: &Automerge) -> Result<SedimentreeId, RepoError> {
+    //     let initial = if initial.is_empty() {
+    //         empty_automerge()
+    //     } else {
+    //         initial
+    //     };
+    //     tracing::debug!("CREATED");
 
-        self.ensure_running()?;
-        let doc_db = self.doc_db.clone();
-        let mut id = [0u8; 32];
-        rand::rng().fill_bytes(id.as_mut_slice());
-        let id = SedimentreeId::from_bytes(id);
+    //     self.ensure_running()?;
+    //     let doc_db = self.doc_db.clone();
+    //     let mut id = [0u8; 32];
+    //     rand::rng().fill_bytes(id.as_mut_slice());
+    //     let id = SedimentreeId::from_bytes(id);
 
-        let result = ingest_automerge(initial, id);
+    //     let result = ingest_automerge(initial, id);
 
-        // should never happen, but just in case (until add_sedimentree takes a NonEmpty)
-        if result.blobs.is_empty() {
-            panic!("Can't insert an empty automerge document!");
-        }
+    //     // should never happen, but just in case (until add_sedimentree takes a NonEmpty)
+    //     if result.blobs.is_empty() {
+    //         panic!("Can't insert an empty automerge document!");
+    //     }
 
-        // maybe do something with this peer result?
-        // TODO (subd): this is horrible; don't drive sync here (use store_sedimentree? or wait to put inside subduction?)
-        let res = self
-            .subd()?
-            .add_sedimentree(
-                id,
-                result.sedimentree,
-                result.blobs,
-                subduction_core::timeout::call::CallTimeout::TimeoutMillis(5000),
-            )
-            .await?;
+    //     // maybe do something with this peer result?
+    //     // TODO (subd): this is horrible; don't drive sync here (use store_sedimentree? or wait to put inside subduction?)
+    //     let res = self
+    //         .subd()?
+    //         .add_sedimentree(
+    //             id,
+    //             result.sedimentree,
+    //             result.blobs,
+    //             subduction_core::timeout::call::CallTimeout::TimeoutMillis(5000),
+    //         )
+    //         .await?;
 
-        match self.subd()?.get_blobs(id).await? {
-            Some(blobs) => {
-                doc_db.insert_blobs(id, blobs.into()).await?;
-            }
-            None => {
-                tracing::error!("no blobs returned for inserted ID {id}");
-                return Err(RepoError::NoSuchDocument(id));
-            }
-        }
+    //     match self.subd()?.get_blobs(id).await? {
+    //         Some(blobs) => {
+    //             doc_db.insert_blobs(id, blobs.into()).await?;
+    //         }
+    //         None => {
+    //             tracing::error!("no blobs returned for inserted ID {id}");
+    //             return Err(RepoError::NoSuchDocument(id));
+    //         }
+    //     }
 
-        self.notify_document_changed(id, self.doc_db.get_heads(id).await?)
-            .await;
+    //     self.notify_document_changed(id, self.doc_db.get_heads(id).await?)
+    //         .await;
 
-        Ok(id)
-    }
+    //     Ok(id)
+    // }
 
     pub async fn with_document<F, R>(&self, id: SedimentreeId, f: F) -> Result<R, RepoError>
     where
@@ -436,6 +449,7 @@ impl Repo {
                 boundary.insert(CommitId::new(bound.0));
             }
 
+            self.subd()?.
             // TODO: Don't drive sync here; use store_fragment and sync elsewhere
             self.subd()?
                 .add_fragment(

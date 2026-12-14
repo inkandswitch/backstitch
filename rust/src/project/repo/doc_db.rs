@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use automerge::{Automerge, AutomergeError, ChangeHash};
+use clockument::heads::Heads;
 use nonempty::NonEmpty;
 use sedimentree_core::{
     blob::Blob, fragment::Fragment, id::SedimentreeId, loose_commit::LooseCommit,
@@ -8,7 +9,7 @@ use sedimentree_core::{
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use crate::project::repo::{RepoError, heads::Heads};
+use crate::project::repo::RepoError;
 
 #[derive(Debug, Clone)]
 pub struct DocumentDb {
